@@ -10,10 +10,16 @@
 # Upload goes to routes/<YYYYMMDD>/routes.pmtiles plus routes/current.json. This workflow never
 # touches tiles/current.json (the basemap) and has no make-live step: the API reads routes/current.json.
 #
-# Manual dispatch only, so forks and pull requests never see the zone secret.
+# Stays current on its own: every Monday (after the official set) the pilot area is rebuilt and
+# goes live. A scheduled run has no inputs: pilot area, upload, no sample. The pointer
+# routes/current.json only moves when the new archive passes the check against the live one
+# (not empty, not more than 20% smaller). Manual runs default to artifacts only.
+# Forks and pull requests never see the zone secret.
 name: Routes Tiles
 
 on:
+  schedule:
+    - cron: '41 3 * * 1'
   workflow_dispatch:
     inputs:
       area:
@@ -39,6 +45,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # A scheduled run has no inputs: pilot area, upload, no sample.
+  AREA: ${{ inputs.area || 'pilot' }}
+  UPLOAD: ${{ github.event_name == 'schedule' || inputs.upload }}
   ZONE: allactive-tiles-ssd
   S3_ENDPOINT: https://de-s3.storage.bunnycdn.com
   AWS_DEFAULT_REGION: de
@@ -101,8 +110,8 @@ jobs:
           set -euo pipefail
           start=$SECONDS
           url=https://download.geofabrik.de/europe/alps-latest.osm.pbf
-          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$WORK/alps.osm.pbf" "$url"
-          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$WORK/alps.md5" "$url.md5"
+          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors --retry-connrefused --connect-timeout 30 -o "$WORK/alps.osm.pbf" "$url"
+          curl -fsSL --retry 8 --retry-delay 60 --retry-all-errors --retry-connrefused --connect-timeout 30 -o "$WORK/alps.md5" "$url.md5"
           expected=$(cut -d' ' -f1 "$WORK/alps.md5")
           actual=$(md5sum "$WORK/alps.osm.pbf" | cut -d' ' -f1)
           [[ "$expected" == "$actual" ]] || { echo "::error::md5 mismatch ($expected vs $actual)"; exit 1; }
@@ -160,7 +169,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Routes tiles (area: ${{ inputs.area }})"
+            echo "## Routes tiles (area: ${{ env.AREA }})"
             echo "| Step | Seconds |"
             echo "|---|---|"
             echo "| Maven build of the profile | ${BUILD_SECONDS:-n/a} |"
@@ -200,7 +209,7 @@ jobs:
           compression-level: 0
 
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.upload }}
+        if: ${{ env.UPLOAD != 'true' }}
         with:
           name: routes-pilot
           path: ${{ env.WORK }}/routes.pmtiles
@@ -208,11 +217,10 @@ jobs:
           compression-level: 0
 
       - name: Upload to Bunny storage
-        if: ${{ inputs.upload }}
+        if: ${{ env.UPLOAD == 'true' }}
         env:
           AWS_ACCESS_KEY_ID: allactive-tiles-ssd
           AWS_SECRET_ACCESS_KEY: ${{ secrets.TILES_S3_SECRET_ACCESS_KEY }}
-          AREA: ${{ inputs.area }}
         run: |
           set -euo pipefail
           version=$(date -u +%Y%m%d)
@@ -224,6 +232,17 @@ jobs:
           size=$(stat -c %s "$WORK/routes.pmtiles")
           echo "local $size, remote $remote"
           [[ "$remote" == "$size" ]] || { echo "::error::size mismatch $key"; exit 1; }
+          # The pointer only moves for a sound archive: not empty, not more than 20% smaller than the live one.
+          if (( size < 1048576 )); then
+            echo "::error::archive $key is only $size bytes; routes/current.json not switched"; exit 1
+          fi
+          if aws s3 cp "s3://$ZONE/routes/current.json" /tmp/live.json --endpoint-url "$S3_ENDPOINT" --no-progress 2>/dev/null; then
+            previous_size=$(python3 -c "import json; print(json.load(open('/tmp/live.json'))['bytes'])")
+            if (( size * 10 < previous_size * 8 )); then
+              echo "::error::new archive ($size bytes) is more than 20% smaller than the live one ($previous_size); routes/current.json not switched"
+              exit 1
+            fi
+          fi
           python3 -c "import json, sys; json.dump({'archive': sys.argv[1], 'bytes': int(sys.argv[2]), 'built': sys.argv[3], 'run': int(sys.argv[4]), 'area': sys.argv[5]}, open('/tmp/current.json', 'w'))" \
             "$key" "$size" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ github.run_id }}" "$AREA"
           aws s3 cp /tmp/current.json "s3://$ZONE/routes/current.json" --endpoint-url "$S3_ENDPOINT" \

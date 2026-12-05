@@ -84,11 +84,13 @@ for region in $REGIONS; do
     continue
   fi
   echo "==> Downloading $region"
-  curl -fL -C - --progress-bar -o "$pbf.part" "$url"
+  # Geofabrik refused every connection at once on 03.12.2026 (curl exit 7): wait and retry long.
+  curl -fL -C - --retry 8 --retry-delay 60 --retry-all-errors --retry-connrefused --connect-timeout 30 \
+    --progress-bar -o "$pbf.part" "$url"
   # Geofabrik does not publish an .md5 for every extract (germany had none on
   # 05.11.2026). Without one, osmium reads the whole file, which catches a
   # truncated or corrupt download just as well.
-  if expected="$(curl -fsSL "$url.md5" 2>/dev/null | cut -d' ' -f1)" && [[ -n "$expected" ]]; then
+  if expected="$(curl -fsSL --retry 3 --retry-delay 20 --retry-connrefused --connect-timeout 30 "$url.md5" 2>/dev/null | cut -d' ' -f1)" && [[ -n "$expected" ]]; then
     if [[ "$(md5_of "$pbf.part")" != "$expected" ]]; then
       echo "ERROR: md5 mismatch for $region, deleting the partial file" >&2
       rm -f "$pbf.part"

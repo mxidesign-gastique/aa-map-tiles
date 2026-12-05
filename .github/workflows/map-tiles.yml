@@ -138,6 +138,8 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      # All blocks at once hit download.geofabrik.de together and were refused (03.12.2026).
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       REGIONS: ${{ matrix.regions }}

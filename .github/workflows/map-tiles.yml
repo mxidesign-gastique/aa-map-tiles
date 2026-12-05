@@ -7,7 +7,7 @@
 #
 # All of Europe (35 GB PBF, a node table of ~50 GB) does not fit one 16 GB runner either, so
 # blocks.json splits it into blocks of at most ~5 GB PBF. Every block runs as its own job in
-# parallel; the merge job joins the block archives with merge-archives.py (tiles along block
+# parallel (at most 3 at a time, so Geofabrik is not hit by all at once); the merge job joins the block archives with merge-archives.py (tiles along block
 # borders are merged feature by feature, features both extracts carry are kept once).
 #
 # Nothing secret lives here: the zone password is the repository secret TILES_S3_SECRET_ACCESS_KEY,
